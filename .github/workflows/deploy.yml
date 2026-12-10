@@ -38,3 +38,16 @@ jobs:
           tags: |
             ghcr.io/cherrygiddy-ops/cashbook-api:latest
             ghcr.io/cherrygiddy-ops/cashbook-api:${{ github.sha }}
+
+      - name: Notify central deployment repository
+        uses: peter-evans/repository-dispatch@v3
+        with:
+          token: ${{ secrets.CASHBOOK_DEPLOY_TOKEN }}
+          repository: cherrygiddy-ops/CashBook-Deployment
+          event-type: cashbook-image-updated
+          client-payload: |
+            {
+              "service": "backend",
+              "image": "ghcr.io/cherrygiddy-ops/cashbook-api",
+              "tag": "${{ github.sha }}"
+            }
