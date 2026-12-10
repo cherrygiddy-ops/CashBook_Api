@@ -10,6 +10,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
@@ -187,5 +188,35 @@ public class BusinessAccessService {
                 HttpStatus.FORBIDDEN,
                 message
         );
+    }
+
+    public Optional<Member_Role> findCurrentUserRole(Long businessId) {
+
+        Business business = getBusiness(businessId);
+        User currentUser = getCurrentUser();
+
+        if (isOwner(business, currentUser)) {
+            return Optional.of(Member_Role.OWNER);
+        }
+
+        return businessMemberRepository
+                .findByBusinessIdAndCashbookuserId(
+                        businessId,
+                        currentUser.getId()
+                )
+                .map(BusinessMember::getMemberRole);
+    }
+
+    public boolean canViewBusiness(Long businessId) {
+        return findCurrentUserRole(businessId).isPresent();
+    }
+
+    public boolean canCreateTransactionInBusiness(Long businessId) {
+        return findCurrentUserRole(businessId)
+                .map(role ->
+                        role == Member_Role.OWNER ||
+                                role == Member_Role.ACCOUNTANT
+                )
+                .orElse(false);
     }
 }

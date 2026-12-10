@@ -1,3 +1,4 @@
+
 package com.cashbook.transactions;
 
 import com.cashbook.auth.AuthService;
@@ -5,6 +6,8 @@ import com.cashbook.auth.users.User;
 import com.cashbook.businessMember.BusinessAccessService;
 import com.cashbook.cashbook.Cashbook;
 import com.cashbook.cashbook.CashbookRepository;
+import com.cashbook.cashbookMember.CashbookMemberRepository;
+import com.cashbook.cashbookMember.CashbookMemberRole;
 import com.cashbook.category.Category;
 import com.cashbook.category.CategoryRepository;
 import com.cashbook.contacts.Contact;
@@ -32,20 +35,19 @@ public class TransactionService {
     private final ContactRepository contactRepository;
     private final AuthService authService;
     private final BusinessAccessService businessAccessService;
+    private final CashbookMemberRepository cashbookMemberRepository;
 
     private final SecureRandom secureRandom = new SecureRandom();
 
     /**
      * Create a transaction.
-     * OWNER and ACCOUNTANT are allowed.
+     * Business OWNER, ACCOUNTANT and direct cashbook EDITOR are allowed.
      */
     public TransactionResponseDto create(TransactionRequestDto request) {
 
         Cashbook cashbook = getCashbook(request.getCashbookId());
 
-        Long businessId = getBusinessId(cashbook);
-
-        businessAccessService.verifyCanCreateTransaction(businessId);
+        verifyCanEditCashbook(cashbook);
 
         Category category = getCategoryForBusiness(
                 request.getCategoryId(),
@@ -88,7 +90,6 @@ public class TransactionService {
 
     /**
      * Get all transactions the current user is permitted to view.
-     * OWNER, ACCOUNTANT and VIEWER can view transactions.
      */
     @Transactional(readOnly = true)
     public List<TransactionResponseDto> getAll() {
@@ -96,9 +97,7 @@ public class TransactionService {
         return transactionRepository.findAll()
                 .stream()
                 .filter(transaction ->
-                        canViewBusiness(
-                                getBusinessId(transaction.getCashbook())
-                        )
+                        canViewCashbook(transaction.getCashbook())
                 )
                 .map(transactionMapper::toResponse)
                 .toList();
@@ -106,16 +105,13 @@ public class TransactionService {
 
     /**
      * Get one transaction.
-     * The user's business role must allow viewing.
      */
     @Transactional(readOnly = true)
     public TransactionResponseDto getById(Long id) {
 
         Transaction transaction = getTransaction(id);
 
-        businessAccessService.verifyCanView(
-                getBusinessId(transaction.getCashbook())
-        );
+        verifyCanViewCashbook(transaction.getCashbook());
 
         return transactionMapper.toResponse(transaction);
     }
@@ -128,7 +124,7 @@ public class TransactionService {
 
         Cashbook cashbook = getCashbook(cashbookId);
 
-        businessAccessService.verifyCanView(getBusinessId(cashbook));
+        verifyCanViewCashbook(cashbook);
 
         return transactionRepository
                 .findByCashbookIdOrderByTransactionDateDesc(cashbookId)
@@ -139,7 +135,7 @@ public class TransactionService {
 
     /**
      * Update a transaction.
-     * OWNER and ACCOUNTANT are allowed.
+     * Business OWNER, ACCOUNTANT and direct cashbook EDITOR are allowed.
      */
     public TransactionResponseDto update(
             Long id,
@@ -149,17 +145,11 @@ public class TransactionService {
 
         Cashbook oldCashbook = transaction.getCashbook();
 
-        // Check permission for the transaction's existing business.
-        businessAccessService.verifyCanUpdateTransaction(
-                getBusinessId(oldCashbook)
-        );
+        verifyCanEditCashbook(oldCashbook);
 
         Cashbook newCashbook = getCashbook(request.getCashbookId());
 
-        // Also check permission for the destination business.
-        businessAccessService.verifyCanUpdateTransaction(
-                getBusinessId(newCashbook)
-        );
+        verifyCanEditCashbook(newCashbook);
 
         Category category = getCategoryForBusiness(
                 request.getCategoryId(),
@@ -195,7 +185,7 @@ public class TransactionService {
 
     /**
      * Delete a transaction.
-     * Only OWNER is allowed.
+     * Only the business OWNER is allowed.
      */
     public void delete(Long id) {
 
@@ -249,32 +239,80 @@ public class TransactionService {
     }
 
     /**
-     * Used by getAll() to exclude businesses the user cannot view.
-     * Only a 403 is treated as lack of access; other errors propagate.
+     * Check whether the current user can view a cashbook.
      */
-    private boolean canViewBusiness(Long businessId) {
+    private boolean canViewCashbook(Cashbook cashbook) {
         try {
-            businessAccessService.verifyCanView(businessId);
+            verifyCanViewCashbook(cashbook);
             return true;
-
         } catch (ResponseStatusException exception) {
-            System.err.println(
-                    "Transaction viewing denied for businessId="
-                            + businessId
-                            + ", status="
-                            + exception.getStatusCode()
-                            + ", reason="
-                            + exception.getReason()
-            );
-
             if (exception.getStatusCode().value() == 403) {
                 return false;
             }
-
             throw exception;
         }
     }
 
+    /**
+     * Check whether the user has a direct cashbook membership
+     * with one of the specified roles.
+     */
+    private boolean hasDirectCashbookRole(
+            Long cashbookId,
+            CashbookMemberRole... allowedRoles
+    ) {
+        Long userId = businessAccessService.getCurrentUser().getId();
+
+        return cashbookMemberRepository
+                .findByCashbook_IdAndUser_Id(cashbookId, userId)
+                .map(member ->
+                        List.of(allowedRoles).contains(member.getMemberRole())
+                )
+                .orElse(false);
+    }
+    private void verifyCanViewCashbook(Cashbook cashbook) {
+
+        boolean hasBusinessAccess =
+                businessAccessService.canViewBusiness(
+                        getBusinessId(cashbook)
+                );
+
+        boolean hasDirectAccess =
+                hasDirectCashbookRole(
+                        cashbook.getId(),
+                        CashbookMemberRole.EDITOR,
+                        CashbookMemberRole.MEMBER,
+                        CashbookMemberRole.VIEWER
+                );
+
+        if (!hasBusinessAccess && !hasDirectAccess) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "You do not have permission to view this cashbook"
+            );
+        }
+    }
+
+    private void verifyCanEditCashbook(Cashbook cashbook) {
+
+        boolean hasBusinessPermission =
+                businessAccessService.canCreateTransactionInBusiness(
+                        getBusinessId(cashbook)
+                );
+
+        boolean hasDirectPermission =
+                hasDirectCashbookRole(
+                        cashbook.getId(),
+                        CashbookMemberRole.EDITOR
+                );
+
+        if (!hasBusinessPermission && !hasDirectPermission) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "You do not have permission to edit this cashbook"
+            );
+        }
+    }
 
 
     private Category getCategoryForBusiness(
