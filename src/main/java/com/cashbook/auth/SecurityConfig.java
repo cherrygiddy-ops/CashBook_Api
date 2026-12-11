@@ -72,7 +72,8 @@ public class SecurityConfig {
         CorsConfiguration configuration = new CorsConfiguration();
         configuration.setAllowedOrigins(List.of(
                 "http://192.168.0.104:5173", // production frontend (domain)
-                "http://localhost:5173"     // local dev (Vite
+                "http://localhost:5173" ,    // local dev (Vite
+                "https://cashbook.hotelpos.top/" //for prod
         ));
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("*"));
